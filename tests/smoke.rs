@@ -52,6 +52,36 @@ fn png_shrinks_and_stays_valid() {
 }
 
 #[test]
+fn png_optimize_preserves_exif() {
+    use img_parts::ImageEXIF;
+    use img_parts::png::Png;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.png");
+    gradient(64, 64).save(&path).unwrap();
+
+    // A real photo's PNG export can carry an eXIf chunk (orientation, GPS,
+    // capture time) — inject a fake one so the test doesn't depend on the
+    // encoder we happen to use to build the fixture.
+    let bytes = fs::read(&path).unwrap();
+    let mut png = Png::from_bytes(bytes.into()).unwrap();
+    let exif = img_parts::Bytes::from_static(b"fake-exif-payload");
+    png.set_exif(Some(exif.clone()));
+    let out = fs::File::create(&path).unwrap();
+    png.encoder().write_to(out).unwrap();
+
+    run_crunchit(dir.path(), false);
+
+    let optimized = fs::read(&path).unwrap();
+    let optimized_png = Png::from_bytes(optimized.into()).unwrap();
+    assert_eq!(
+        optimized_png.exif(),
+        Some(exif),
+        "EXIF was stripped from PNG"
+    );
+}
+
+#[test]
 fn jpeg_lossy_shrinks_and_stays_valid() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.jpg");
@@ -75,6 +105,47 @@ fn jpeg_lossy_shrinks_and_stays_valid() {
 }
 
 #[test]
+fn jpeg_optimize_preserves_icc_and_exif() {
+    use img_parts::jpeg::Jpeg;
+    use img_parts::{ImageEXIF, ImageICC};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.jpg");
+    let mut file = fs::File::create(&path).unwrap();
+    let mut encoder = JpegEncoder::new_with_quality(&mut file, 100);
+    encoder
+        .encode_image(&image::DynamicImage::ImageRgba8(gradient(64, 64)))
+        .unwrap();
+    drop(file);
+
+    // Inject fake ICC + EXIF, matching what a real camera-shot JPEG carries
+    // (a wide-gamut ICC profile and an EXIF block with orientation/GPS).
+    let bytes = fs::read(&path).unwrap();
+    let mut jpeg = Jpeg::from_bytes(bytes.into()).unwrap();
+    let icc = img_parts::Bytes::from_static(b"fake-icc-profile-payload");
+    let exif = img_parts::Bytes::from_static(b"fake-exif-payload");
+    jpeg.set_icc_profile(Some(icc.clone()));
+    jpeg.set_exif(Some(exif.clone()));
+    let out = fs::File::create(&path).unwrap();
+    jpeg.encoder().write_to(out).unwrap();
+
+    run_crunchit(dir.path(), false);
+
+    let optimized = fs::read(&path).unwrap();
+    let optimized_jpeg = Jpeg::from_bytes(optimized.into()).unwrap();
+    assert_eq!(
+        optimized_jpeg.icc_profile(),
+        Some(icc),
+        "ICC profile was stripped from JPEG"
+    );
+    assert_eq!(
+        optimized_jpeg.exif(),
+        Some(exif),
+        "EXIF was stripped from JPEG"
+    );
+}
+
+#[test]
 fn webp_survives_optimization() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.webp");
@@ -89,6 +160,47 @@ fn webp_survives_optimization() {
     assert!(after <= before, "webp grew: {before} -> {after}");
     let img = image::open(&path).unwrap();
     assert_eq!((img.width(), img.height()), (64, 64));
+}
+
+#[test]
+fn webp_optimize_preserves_icc_and_exif() {
+    use img_parts::webp::WebP;
+    use img_parts::{ImageEXIF, ImageICC};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.webp");
+    let img = image::DynamicImage::ImageRgba8(gradient(64, 64));
+    img.save_with_format(&path, image::ImageFormat::WebP)
+        .unwrap();
+
+    let bytes = fs::read(&path).unwrap();
+    let mut webp = WebP::from_bytes(bytes.into()).unwrap();
+    let icc = img_parts::Bytes::from_static(b"fake-icc-profile-payload");
+    // WebP's exif() getter validates the payload actually looks like EXIF
+    // (a TIFF header) before returning it — unlike Jpeg/Png, which pass
+    // raw bytes through unconditionally. Use a minimal valid little-endian
+    // TIFF header (magic + IFD0 offset) with an empty IFD0, not arbitrary
+    // bytes, so the fixture matches what a real WebP's EXIF chunk contains.
+    let exif = img_parts::Bytes::from_static(b"II*\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    webp.set_icc_profile(Some(icc.clone()));
+    webp.set_exif(Some(exif.clone()));
+    let out = fs::File::create(&path).unwrap();
+    webp.encoder().write_to(out).unwrap();
+
+    run_crunchit(dir.path(), false);
+
+    let optimized = fs::read(&path).unwrap();
+    let optimized_webp = WebP::from_bytes(optimized.into()).unwrap();
+    assert_eq!(
+        optimized_webp.icc_profile(),
+        Some(icc),
+        "ICC profile was stripped from WebP"
+    );
+    assert_eq!(
+        optimized_webp.exif(),
+        Some(exif),
+        "EXIF was stripped from WebP"
+    );
 }
 
 #[test]
