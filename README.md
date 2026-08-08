@@ -14,6 +14,11 @@ It natively optimizes the following formats completely in-process:
 - **SVG**: Vector graphics minification via the `oxvg` family
 - **WebP**: Lossless re-encode via the `image` crate
 
+**Metadata is preserved, not stripped.** ICC color profiles and EXIF (orientation,
+GPS, capture time, camera info) survive optimization on PNG, JPEG, and WebP — the
+same guarantee ImageOptim gives you, so optimizing never silently shifts colors
+(missing ICC) or loses provenance (missing EXIF).
+
 It can also **generate next-gen web variants** alongside your originals — see
 [`--convert`](#generating-next-gen-variants) below.
 
