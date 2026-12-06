@@ -16,6 +16,7 @@ gif = "0.14.1"
 human_bytes = "0.4.3"
 image = "0.25.10"
 img-parts = "0.4.0"
+moxcms = "0.8.1"
 indicatif = "0.18.4"
 libheif-rs = { version = "0.22", optional = true }
 oxipng = "10.1.0"

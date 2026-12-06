@@ -1,7 +1,9 @@
 # Roadmap — modern web formats & conversion matrix
 
 > Status 2026-07-17: Phases 1–3 shipped (WebP optimize + `--convert webp,avif`,
-> animated GIF → WebP, feature-gated HEIC input). Remaining: open questions below.
+> animated GIF → WebP, feature-gated HEIC input). Metadata preservation shipped:
+> EXIF/ICC/XMP kept everywhere by default, `--strip-metadata` opt-in, owner markers
+> for collision-safe naming. Remaining: open questions below.
 
 ## Goal
 

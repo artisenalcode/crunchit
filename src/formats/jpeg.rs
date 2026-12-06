@@ -1,47 +1,71 @@
+use crate::metadata::{encode_jpeg, read_jpeg, write_jpeg};
+use crate::output;
 use anyhow::Result;
-use img_parts::jpeg::Jpeg;
-use img_parts::{Bytes, ImageEXIF, ImageICC};
+use img_parts::Bytes;
+use img_parts::jpeg::{Jpeg, JpegSegment};
 use std::fs;
 use std::path::Path;
 
-pub(crate) fn optimize(path: &Path, lossy: bool) -> Result<u64> {
-    let initial_size = fs::metadata(path)?.len();
+const APP13: u8 = 0xED; // IPTC / Photoshop resources
+const COM: u8 = 0xFE;
 
-    // The image crate's decode/encode round-trip below drops EXIF/ICC — pull
-    // them from the original container first so they can be reinjected after.
-    let original_bytes = fs::read(path)?;
-    let (exif, icc) = match Jpeg::from_bytes(Bytes::from(original_bytes)) {
-        Ok(jpeg) => (jpeg.exif(), jpeg.icc_profile()),
-        Err(_) => (None, None),
+/// Re-encodes the JPEG and keeps the result only when smaller. The encoder drops
+/// every marker segment, so the metadata is read from the original first and put
+/// back: EXIF, ICC, XMP, IPTC and comments, or only ICC with `--strip-metadata`.
+pub(crate) fn optimize(path: &Path, lossy: bool, strip: bool) -> Result<u64> {
+    let original = Bytes::from(fs::read(path)?);
+    let initial = original.len();
+    let source = Jpeg::from_bytes(original.clone())?;
+    let (mut meta, owner) = read_jpeg(&source);
+    if strip {
+        meta.strip_private();
+    }
+    // IPTC and comments have no slot in `Metadata`: carry them over as raw segments.
+    // Our own owner marker (also a COM segment) is handled by `write_jpeg`.
+    let extras: Vec<JpegSegment> = if strip {
+        Vec::new()
+    } else {
+        source
+            .segments()
+            .iter()
+            .filter(|s| s.marker() == APP13 || s.marker() == COM)
+            .filter(|s| !s.contents().starts_with(crate::metadata::OWNER_PREFIX))
+            .cloned()
+            .collect()
     };
 
-    // Pure rust "lossless" is re-encoding at high quality
+    // Pure Rust "lossless" is re-encoding at high quality.
     let quality = if lossy { 85 } else { 100 };
+    let img = image::load_from_memory(&original)?;
+    let mut encoded = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality).encode_image(&img)?;
+    let mut reencoded = Jpeg::from_bytes(encoded.into())?;
+    write_jpeg(&mut reencoded, &meta, owner.as_deref());
+    let segments = reencoded.segments_mut();
+    let at = segments
+        .iter()
+        .rposition(|s| (0xE0..=0xEF).contains(&s.marker()))
+        .map_or(0, |p| p + 1);
+    segments.splice(at..at, extras);
+    let mut best = encode_jpeg(reencoded)?;
 
-    let img = image::open(path)?;
-
-    let temp_path = path.with_extension("tmp.jpg");
-    {
-        let mut file = fs::File::create(&temp_path)?;
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, quality);
-        encoder.encode_image(&img)?;
+    if strip {
+        // Removing the metadata alone (no re-encode) may already be the smallest.
+        let mut remuxed = source;
+        remuxed
+            .segments_mut()
+            .retain(|s| s.marker() != APP13 && s.marker() != COM);
+        write_jpeg(&mut remuxed, &meta, owner.as_deref());
+        let remuxed = encode_jpeg(remuxed)?;
+        if remuxed.len() < best.len() {
+            best = remuxed;
+        }
     }
 
-    if exif.is_some() || icc.is_some() {
-        let encoded = fs::read(&temp_path)?;
-        let mut jpeg = Jpeg::from_bytes(Bytes::from(encoded))?;
-        jpeg.set_exif(exif);
-        jpeg.set_icc_profile(icc);
-        let out = fs::File::create(&temp_path)?;
-        jpeg.encoder().write_to(out)?;
-    }
-
-    let final_size = fs::metadata(&temp_path)?.len();
-    if initial_size > final_size {
-        fs::rename(&temp_path, path)?;
-        Ok(initial_size - final_size)
+    if best.len() < initial {
+        output::replace(path, &best)?;
+        Ok((initial - best.len()) as u64)
     } else {
-        fs::remove_file(&temp_path)?;
         Ok(0)
     }
 }

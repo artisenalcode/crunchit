@@ -11,18 +11,18 @@ fn ext(path: &Path) -> &str {
     path.extension().and_then(|e| e.to_str()).unwrap_or("")
 }
 
-pub fn process_file(path: &Path, lossy: bool) -> Result<u64> {
+pub fn process_file(path: &Path, lossy: bool, strip: bool) -> Result<u64> {
     let ext = ext(path);
     if ext.eq_ignore_ascii_case("png") {
-        png::optimize(path, lossy)
+        png::optimize(path, lossy, strip)
     } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
-        jpeg::optimize(path, lossy)
+        jpeg::optimize(path, lossy, strip)
     } else if ext.eq_ignore_ascii_case("gif") {
-        gif::optimize(path, lossy)
+        gif::optimize(path, lossy, strip)
     } else if ext.eq_ignore_ascii_case("svg") {
-        svg::optimize(path, lossy)
+        svg::optimize(path, lossy, strip)
     } else if ext.eq_ignore_ascii_case("webp") {
-        webp::optimize(path, lossy)
+        webp::optimize(path, lossy, strip)
     } else {
         Ok(0)
     }

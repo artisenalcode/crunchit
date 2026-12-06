@@ -1,6 +1,10 @@
+mod color;
 mod convert;
 mod formats;
+mod metadata;
+mod output;
 mod stats;
+mod webpmux;
 
 use anyhow::Result;
 use clap::Parser;
@@ -42,6 +46,11 @@ struct Cli {
     /// Speed preset for the pure-Rust AVIF encoder: 1 (slowest, smallest) to 10 (fastest)
     #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u8).range(1..=10))]
     avif_speed: u8,
+
+    /// Remove EXIF, XMP, IPTC and comments (capture time, GPS, camera, edit history).
+    /// The colour profile always stays. By default all metadata is kept.
+    #[arg(long)]
+    strip_metadata: bool,
 }
 
 fn main() -> Result<()> {
@@ -93,28 +102,44 @@ fn main() -> Result<()> {
     );
 
     let stats = OptimizationStats::default();
+    let claims = output::Claims::default();
+    let warn = |path: &std::path::Path, msg: &str| {
+        pb.suspend(|| eprintln!("warning: {}: {msg}", path.display()));
+    };
+    let ctx = convert::Ctx {
+        strip: cli.strip_metadata,
+        claims: &claims,
+        warn: &warn,
+    };
 
     files_to_process.par_iter().for_each(|file_path| {
         let file_name = file_path.file_name().unwrap_or_default().to_string_lossy();
         pb.set_message(file_name.to_string());
 
-        match formats::process_file(file_path, cli.lossy) {
+        match formats::process_file(file_path, cli.lossy, cli.strip_metadata) {
             Ok(saved) => {
                 stats.processed.fetch_add(1, Ordering::Relaxed);
                 stats.saved_bytes.fetch_add(saved, Ordering::Relaxed);
             }
-            Err(_e) => {
+            Err(e) => {
                 stats.errors.fetch_add(1, Ordering::Relaxed);
+                pb.suspend(|| eprintln!("error: {}: {e:#}", file_path.display()));
             }
         }
 
-        match convert::convert_file(file_path, &convert_opts) {
+        match convert::convert_file(file_path, &convert_opts, &ctx) {
             Ok((created, bytes)) => {
                 stats.variants.fetch_add(created, Ordering::Relaxed);
                 stats.variant_bytes.fetch_add(bytes, Ordering::Relaxed);
             }
-            Err(_e) => {
+            Err(e) => {
                 stats.errors.fetch_add(1, Ordering::Relaxed);
+                pb.suspend(|| {
+                    eprintln!(
+                        "error: {}: {e:#} (no variants written)",
+                        file_path.display()
+                    )
+                });
             }
         }
 
@@ -142,7 +167,7 @@ fn main() -> Result<()> {
         );
     }
     if errors > 0 {
-        println!("Errors/Skipped:  {} (Failed to process file)", errors);
+        println!("Errors:          {} (see messages above)", errors);
     }
     println!("Time taken:      {:.2?}", start_time.elapsed());
 
