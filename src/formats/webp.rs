@@ -1,43 +1,44 @@
+use crate::output;
+use crate::webpmux::WebP;
 use anyhow::Result;
 use image::codecs::webp::WebPEncoder;
-use img_parts::webp::WebP;
-use img_parts::{Bytes, ImageEXIF, ImageICC};
+use img_parts::Bytes;
 use std::fs;
 use std::path::Path;
 
-pub(crate) fn optimize(path: &Path, _lossy: bool) -> Result<u64> {
-    let initial_size = fs::metadata(path)?.len();
-
-    let original_bytes = fs::read(path)?;
-    let (exif, icc) = match WebP::from_bytes(Bytes::from(original_bytes)) {
-        Ok(webp) => (webp.exif(), webp.icc_profile()),
-        Err(_) => (None, None),
-    };
-
-    let img = image::open(path)?;
-
-    let temp_path = path.with_extension("tmp.webp");
-    {
-        let file = fs::File::create(&temp_path)?;
-        let encoder = WebPEncoder::new_lossless(file);
-        img.write_with_encoder(encoder)?;
+/// Lossless re-encode, kept only when smaller. Metadata (ICC, EXIF, XMP) is read
+/// from the original and written back; `--strip-metadata` keeps only ICC.
+pub(crate) fn optimize(path: &Path, _lossy: bool, strip: bool) -> Result<u64> {
+    let original = Bytes::from(fs::read(path)?);
+    let initial = original.len();
+    let source = WebP::parse(original.clone())?;
+    if source.is_animated() {
+        // The decoder yields only the first frame: re-encoding would drop the rest.
+        return Ok(0);
+    }
+    let mut meta = source.metadata();
+    let owner = source.owner();
+    if strip {
+        meta.strip_private();
     }
 
-    if exif.is_some() || icc.is_some() {
-        let encoded = fs::read(&temp_path)?;
-        let mut webp = WebP::from_bytes(Bytes::from(encoded))?;
-        webp.set_exif(exif);
-        webp.set_icc_profile(icc);
-        let out = fs::File::create(&temp_path)?;
-        webp.encoder().write_to(out)?;
+    let img = image::load_from_memory(&original)?;
+    let mut encoded = Vec::new();
+    img.write_with_encoder(WebPEncoder::new_lossless(&mut encoded))?;
+    let mut best = WebP::parse(encoded.into())?.encode(&meta, owner.as_deref())?;
+
+    if strip {
+        // Removing the metadata alone (no re-encode) may already be the smallest.
+        let remuxed = source.encode(&meta, owner.as_deref())?;
+        if remuxed.len() < best.len() {
+            best = remuxed;
+        }
     }
 
-    let final_size = fs::metadata(&temp_path)?.len();
-    if initial_size > final_size {
-        fs::rename(&temp_path, path)?;
-        Ok(initial_size - final_size)
+    if best.len() < initial {
+        output::replace(path, &best)?;
+        Ok((initial - best.len()) as u64)
     } else {
-        fs::remove_file(&temp_path)?;
         Ok(0)
     }
 }

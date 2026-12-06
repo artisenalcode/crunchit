@@ -63,3 +63,29 @@ fn heic_converts_to_jpeg_and_webp() {
 
     assert_eq!(fs::read(&heic).unwrap(), original, "heic original modified");
 }
+
+#[test]
+fn heic_never_overwrites_an_existing_jpeg() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(_heic) = make_heic_fixture(dir.path()) else {
+        return;
+    };
+    let theirs = dir.path().join("photo.jpg");
+    fs::write(&theirs, b"the user's own photo.jpg").unwrap();
+
+    let crunchit = || {
+        let status = Command::new(env!("CARGO_BIN_EXE_crunchit"))
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    crunchit();
+    crunchit(); // the second run must reuse photo-1.jpg, not make photo-2.jpg
+
+    assert_eq!(fs::read(&theirs).unwrap(), b"the user's own photo.jpg");
+    let ours = fs::read(dir.path().join("photo-1.jpg")).unwrap();
+    assert!(image::load_from_memory(&ours).is_ok());
+    assert!(ours.windows(25).any(|w| w == b"crunchit:source=photo.hei"));
+    assert!(!dir.path().join("photo-2.jpg").exists());
+}

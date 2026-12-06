@@ -57,7 +57,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Usage
 
-Run `crunchit` on any directory to recursively scan and optimize all supported images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`):
+Run `crunchit` on any directory to recursively scan and optimize all supported images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.webp`):
 
 ```bash
 # Optimize all images in the current directory and subdirectories losslessly
@@ -76,10 +76,20 @@ Arguments:
   [PATH]  Directory to scan for images [default: .]
 
 Options:
-  -t, --threads <THREADS>  Number of threads to use (default: number of logical cores)
-      --lossy              Run in lossy mode (default is lossless)
-  -h, --help               Print help
-  -V, --version            Print version
+  -t, --threads <THREADS>            Number of threads to use (default: number of logical cores)
+      --lossy                        Run in lossy mode (default is lossless)
+      --convert <CONVERT>            Generate next-gen variants next to originals (comma-separated:
+                                     webp, avif)
+      --webp-quality <WEBP_QUALITY>  Quality for generated WebP variants (0-100) [default: 80]
+      --avif-quality <AVIF_QUALITY>  Quality for generated AVIF variants (0-100). Encoding is
+                                     CPU-heavy [default: 60]
+      --avif-speed <AVIF_SPEED>      Speed preset for the pure-Rust AVIF encoder: 1 (slowest,
+                                     smallest) to 10 (fastest) [default: 6]
+      --strip-metadata               Remove EXIF, XMP, IPTC and comments (capture time, GPS, camera,
+                                     edit history). The colour profile always stays. By default all
+                                     metadata is kept
+  -h, --help                         Print help
+  -V, --version                      Print version
 ```
 
 ### Examples
@@ -120,13 +130,56 @@ Either way it pays for itself: the same screenshot that WebP takes to 125K, AVIF
 takes to **~64–75K (97% smaller)**.
 
 Re-runs are idempotent: a variant is only regenerated when its source is newer.
+Variants take their source's modification time, so this check survives copies and syncs.
+
+### Naming and never overwriting your files
+
+Every file crunchit generates carries a small owner marker naming its source (a JPEG
+comment segment, a WebP chunk, an AVIF `free` box — all ignored by viewers). The
+marker is how later runs recognise their own variants, so nothing is duplicated and
+files crunchit did not make are never overwritten:
+
+- **HEIC → JPEG**: if `photo.jpg` exists without the marker, it is yours, and the JPEG
+  goes to the next free name: `photo-1.jpg`, `photo-2.jpg`, … up to `-9`.
+- **WebP / AVIF**: an unmarked `photo.webp` may be a variant from a crunchit version
+  before markers. If it is newer than its source it counts as up to date; if older,
+  crunchit leaves it alone and prints a warning — delete it to regenerate.
+- Two sources with one stem (`photo.png`, `photo.jpg`) get `photo.webp` and
+  `photo-1.webp`, and keep those names on later runs.
+
+Files crunchit generated are never used as conversion sources themselves.
+
+## Metadata
+
+All metadata is kept by default, through in-place optimization and every conversion:
+
+| | In place | → JPEG | → WebP | → AVIF |
+|---|---|---|---|---|
+| EXIF (capture time, GPS, camera) | ✓ | ✓ | ✓ | ✓ |
+| ICC colour profile | ✓ | ✓ | ✓ | ✓ with `heic` build; otherwise pixels converted to sRGB |
+| XMP (ratings, captions, edits) | ✓ | ✓ | ✓ | ✓ with `heic` build |
+| IPTC, comments, PNG text chunks | ✓ | – | – | – |
+| File modification time | ✓ | ✓ | ✓ | ✓ |
+
+Converted variants have their pixels rotated upright and the EXIF Orientation reset to
+match, so viewers never rotate them twice (AVIF viewers ignore EXIF orientation).
+
+`--strip-metadata` removes EXIF, XMP, IPTC, comments and PNG text chunks. The colour
+profile always stays, because removing it changes how the colours look, and a
+non-default EXIF Orientation survives as a one-tag block so images keep displaying the
+right way up. SVG `<metadata>` and `<desc>` are kept unless `--strip-metadata` is set.
+
+Known gaps: GIF files carrying XMP or an ICC profile are left unoptimized rather than
+losing it (the GIF encoder cannot write them back), and EXIF or XMP larger than one
+JPEG segment (64 KB) is dropped from JPEG output with a warning.
 
 ### HEIC input (optional feature)
 
 Built with `--features heic` (requires system `libheif` ≥ 1.17 at build and run time),
-crunchit also accepts iPhone photos as **input**: `photo.heic` → optimized `photo.jpg`,
-which then feeds the standard rules (`--convert webp,avif` gives you the web variants
-too). HEIC originals are never modified or deleted. This feature is off by default and
+crunchit also accepts iPhone photos as **input**: `photo.heic` (or `.heif`) → `photo.jpg`,
+plus `photo.webp` / `photo.avif` with `--convert webp,avif`, all from the same decoded
+pixels. The Display P3 profile, EXIF (capture time, GPS, camera) and XMP are carried
+over, and the HEIF rotation is applied. HEIC originals are never modified or deleted. This feature is off by default and
 not included in prebuilt binaries — build from source to enable it:
 
 ```bash

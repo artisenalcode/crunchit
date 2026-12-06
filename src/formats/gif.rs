@@ -1,21 +1,24 @@
+use crate::output;
 use anyhow::Result;
 use std::fs;
 use std::path::Path;
 
-pub(crate) fn optimize(path: &Path, _lossy: bool) -> Result<u64> {
-    let initial_size = fs::metadata(path)?.len();
+/// Lossless re-encode of every frame, kept only when smaller. The encoder does not
+/// write XMP or ICC extensions, so a GIF carrying an ICC profile is left alone, and
+/// one carrying XMP is left alone unless `--strip-metadata` is set.
+pub(crate) fn optimize(path: &Path, _lossy: bool, strip: bool) -> Result<u64> {
+    let original = fs::read(path)?;
 
-    let file_in = fs::File::open(path)?;
     let mut decoder = gif::DecodeOptions::new();
     decoder.set_color_output(gif::ColorOutput::Indexed);
-    let mut reader = decoder.read_info(file_in).map_err(|e| anyhow::anyhow!(e))?;
+    let mut reader = decoder
+        .read_info(original.as_slice())
+        .map_err(|e| anyhow::anyhow!(e))?;
 
-    let temp_path = path.with_extension("tmp.gif");
-    let mut file_out = fs::File::create(&temp_path)?;
-
+    let mut out = Vec::with_capacity(original.len());
     {
         let mut encoder = gif::Encoder::new(
-            &mut file_out,
+            &mut out,
             reader.width(),
             reader.height(),
             reader.global_palette().unwrap_or(&[]),
@@ -30,12 +33,12 @@ pub(crate) fn optimize(path: &Path, _lossy: bool) -> Result<u64> {
         }
     }
 
-    let final_size = fs::metadata(&temp_path)?.len();
-    if initial_size > final_size {
-        fs::rename(&temp_path, path)?;
-        Ok(initial_size - final_size)
+    let would_lose_metadata =
+        reader.icc_profile().is_some() || (!strip && reader.xmp_metadata().is_some());
+    if !would_lose_metadata && out.len() < original.len() {
+        output::replace(path, &out)?;
+        Ok((original.len() - out.len()) as u64)
     } else {
-        fs::remove_file(&temp_path)?;
         Ok(0)
     }
 }

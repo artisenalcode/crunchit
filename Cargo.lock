@@ -561,6 +561,7 @@ dependencies = [
  "img-parts",
  "indicatif",
  "libheif-rs",
+ "moxcms",
  "oxipng",
  "oxvg_ast",
  "oxvg_diagnostics",
